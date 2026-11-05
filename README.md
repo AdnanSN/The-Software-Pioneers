@@ -10,6 +10,7 @@ What we found:
 
 - **Custom aggregates win on readability.** A per-portfolio summary of five statistics is 9 lines and one `SELECT` with them, and 25 lines, five `SELECT`s and two joins without them, because the built-in `PERCENTILE_CONT` and `ROW_NUMBER` are window functions that cannot share a `GROUP BY` with the rest.
 - **They are also safer than the one-liners they replace.** The textbook geometric mean `EXP(AVG(LN(x)))` silently reports a 27% yearly gain for a portfolio that lost everything, because `LN(0)` is NULL and `AVG()` skips it.
+- **They work on real data unchanged.** Pointed at NOAA's 16,022 daily CO2 measurements from Mauna Loa, `percentile`, `trend_slope` and `geo_mean` give a per-decade summary in one `GROUP BY`. Their rise per year is within 0.05 ppm of NOAA's own published figures. The real data also turned up [a MariaDB bug](#a-mariadb-bug-found-on-the-real-data): a stored aggregate behind a `LEFT JOIN` can fail with `Division by 0` where nothing divides by zero.
 - **They cost speed.** Every one we wrote is slower than its plain-SQL equivalent: 2 to 9 times slower when it keeps a running total, and up to about 60 times slower when it has to remember every value of the group, because that cost grows with the square of the group size.
 - **Some are the wrong tool.** Where the plain version is one short, correct line (`harmonic_mean`, `agg_sum_squares`, `positive_avg`, `welford_stddev`), the custom aggregate only adds a slower routine to maintain. We kept those as examples of how to write one, and say so.
 
@@ -23,12 +24,12 @@ Requirements: MariaDB 10.6 or newer (for `JSON_TABLE`). Developed on **MariaDB 1
 mariadb -u root -p < run_all.sql
 ```
 
-This creates the databases, installs all eleven functions, and runs every demo and test in about a second. Look for `28 / 28 passed` and for `pass = 1` on every self-check row. The data is all in the scripts, so nothing has to be downloaded.
+This creates the databases, installs all eleven functions, loads the real CO2 data and runs every demo and test in about a second. Look for `28 / 28 passed` and for `pass = 1` on all 51 self-check rows. All the data is in the repository, the real dataset included, so nothing has to be downloaded.
 
 Then run the with/without comparison (about three minutes):
 
 ```bash
-mariadb -u root -p < with_vs_without.sql
+mariadb -u root -p < benchmark/with_vs_without.sql
 ```
 
 To try the functions yourself afterwards:
@@ -45,27 +46,57 @@ FROM portfolio_returns
 GROUP BY portfolio;
 ```
 
+## Repository contents
+
+```
+run_all.sql                  installs and runs everything below except the benchmark, in order
+core/
+  core_aggregates.sql        geo_mean, weighted_geo_mean, percentile, mode_value, and the portfolio demo
+  tests.sql                  the 28 tests of the four core functions
+retail/
+  01_retail_aggregates.sql   compound_discount, harmonic_mean, gini_coefficient, trend_slope,
+                             welford_stddev, with self-checks
+  02_india_mall.sql          Indian mall: MRP, stacked offers, dated GST slabs
+  03_germany_mall.sql        German mall: UVP, flat VAT, unit price, 30-day reference price
+team/
+  positive_avg.sql           positive_avg
+  sum_squares.sql            agg_sum_squares, plus examples of built-in aggregates and window functions
+real_data/
+  co2_daily_mlo.csv          NOAA's daily CO2 at Mauna Loa, as downloaded on 5 November 2026
+  co2_gr_mlo.csv             NOAA's annual CO2 increase, as downloaded on 5 November 2026
+  csv_to_sql.py              turns the two CSV files into co2_load.sql (--download refreshes them)
+  co2_load.sql               generated: the two tables and their rows
+  co2_mauna_loa.sql          the aggregates on the CO2 data, checked against plain SQL and NOAA
+  left_join_bug.sql          the MariaDB bug found on the CO2 data, as a minimal repro
+benchmark/
+  with_vs_without.sql        every function next to its plain-SQL equivalent: correctness, length, timing
+.github/
+  workflows/tests.yml        CI: runs everything on MariaDB 10.6, 11.4 and 12.3
+  scripts/check-results.sh   fails CI if any test, self-check or with/without comparison failed
+LICENSE                      MIT
+```
+
 ## The functions
 
 | Function | Returns | Plain-SQL alternative | Written by | File |
 |----------|---------|-----------------------|------------|------|
-| `geo_mean(x)` | Geometric mean | `EXP(AVG(LN(x)))` plus a guard, or it is silently wrong | Adnan S | [adnanaggregatefn.sql](adnanaggregatefn.sql) |
-| `weighted_geo_mean(x, w)` | Geometric mean where each value counts `w` times | Five lines of `SUM(IF(...))` | Adnan S | [adnanaggregatefn.sql](adnanaggregatefn.sql) |
-| `percentile(x, p)` | The `p`-th percentile (0 to 1), interpolated, so `percentile(x, 0.5)` is the median | `PERCENTILE_CONT`, window only | Adnan S | [adnanaggregatefn.sql](adnanaggregatefn.sql) |
-| `mode_value(x)` | The most frequent value | `ROW_NUMBER()` over counts, in a subquery | Adnan S | [adnanaggregatefn.sql](adnanaggregatefn.sql) |
-| `compound_discount(pct)` | Combined % off from stacked offers (20% then 10% = 28%) | `EXP(SUM(LN(...)))` with special cases for 100% | Rahmath Shareef | [01_retail_aggregates.sql](01_retail_aggregates.sql) |
-| `harmonic_mean(x)` | Harmonic mean, the right average for unit prices | `COUNT(x) / SUM(1 / x)`: **use this instead** | Rahmath Shareef | [01_retail_aggregates.sql](01_retail_aggregates.sql) |
-| `gini_coefficient(x)` | Inequality of the group, 0 = equal, near 1 = one value dominates | `ROW_NUMBER()` in a subquery | Rahmath Shareef | [01_retail_aggregates.sql](01_retail_aggregates.sql) |
-| `trend_slope(x, y)` | Least-squares slope of `y` over `x` | Two passes with window `AVG()`, or a one-pass formula that loses precision | Rahmath Shareef | [01_retail_aggregates.sql](01_retail_aggregates.sql) |
-| `welford_stddev(x)` | Sample standard deviation | `STDDEV_SAMP(x)`: **use this instead** | Rahmath Shareef | [shopping_mall__aggregate_functions.sql](shopping_mall__aggregate_functions.sql) |
-| `agg_sum_squares(x)` | Sum of the squares of `x` | `SUM(x * x)`: **use this instead** | Rahmath Shareef | [starter_aggregate_functions.sql](starter_aggregate_functions.sql) |
-| `positive_avg(value)` | Average of the positive values, 0 if none | `COALESCE(AVG(IF(value > 0, value, NULL)), 0)`: **use this instead** | Siddhartha Adepu | [aggregate_function.sql](aggregate_function.sql) |
+| `geo_mean(x)` | Geometric mean | `EXP(AVG(LN(x)))` plus a guard, or it is silently wrong | Adnan S | [core/core_aggregates.sql](core/core_aggregates.sql) |
+| `weighted_geo_mean(x, w)` | Geometric mean where each value counts `w` times | Five lines of `SUM(IF(...))` | Adnan S | [core/core_aggregates.sql](core/core_aggregates.sql) |
+| `percentile(x, p)` | The `p`-th percentile (0 to 1), interpolated, so `percentile(x, 0.5)` is the median | `PERCENTILE_CONT`, window only | Adnan S | [core/core_aggregates.sql](core/core_aggregates.sql) |
+| `mode_value(x)` | The most frequent value | `ROW_NUMBER()` over counts, in a subquery | Adnan S | [core/core_aggregates.sql](core/core_aggregates.sql) |
+| `compound_discount(pct)` | Combined % off from stacked offers (20% then 10% = 28%) | `EXP(SUM(LN(...)))` with special cases for 100% | Rahmath Shareef | [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) |
+| `harmonic_mean(x)` | Harmonic mean, the right average for unit prices | `COUNT(x) / SUM(1 / x)`: **use this instead** | Rahmath Shareef | [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) |
+| `gini_coefficient(x)` | Inequality of the group, 0 = equal, near 1 = one value dominates | `ROW_NUMBER()` in a subquery | Rahmath Shareef | [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) |
+| `trend_slope(x, y)` | Least-squares slope of `y` over `x` | Two passes with window `AVG()`, or a one-pass formula that loses precision | Rahmath Shareef | [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) |
+| `welford_stddev(x)` | Sample standard deviation | `STDDEV_SAMP(x)`: **use this instead** | Rahmath Shareef | [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) |
+| `agg_sum_squares(x)` | Sum of the squares of `x` | `SUM(x * x)`: **use this instead** | Rahmath Shareef | [team/sum_squares.sql](team/sum_squares.sql) |
+| `positive_avg(value)` | Average of the positive values, 0 if none | `COALESCE(AVG(IF(value > 0, value, NULL)), 0)`: **use this instead** | Siddhartha Adepu | [team/positive_avg.sql](team/positive_avg.sql) |
 
 All of them ignore NULLs and return NULL for an empty group, like `AVG()`, except `agg_sum_squares` (one NULL makes the result NULL, no rows give 0) and `positive_avg` (no positive rows give 0).
 
 ## How a stored aggregate works
 
-Here is `geo_mean` from [adnanaggregatefn.sql](adnanaggregatefn.sql), with the four parts every stored aggregate needs:
+Here is `geo_mean` from [core/core_aggregates.sql](core/core_aggregates.sql), with the four parts every stored aggregate needs:
 
 ```sql
 DELIMITER //
@@ -101,9 +132,80 @@ The functions here come in two kinds, and the kind decides how fast they are:
 - **Running state** (`geo_mean`, `weighted_geo_mean`, `compound_discount`, `harmonic_mean`, `trend_slope`, `welford_stddev`): a few variables updated per row. Memory and time per row are constant.
 - **Buffering** (`percentile`, `mode_value`, `gini_coefficient`): the answer depends on the order or the counts of all values, but the routine only sees one row at a time. So it appends every value to a text list (`CONCAT_WS`), and at the end turns the list into rows with `JSON_TABLE` and sorts or groups them with ordinary SQL. MariaDB's [documentation example](https://mariadb.com/docs/server/server-usage/stored-routines/stored-functions/stored-aggregate-functions) buffers into a temporary table instead; a text list needs no table to create and drop for every group.
 
+## Real data: CO2 at Mauna Loa
+
+The portfolio and mall data elsewhere in this repository are invented, so that every edge case is visible. To see the functions on data nobody made up, [real_data/co2_mauna_loa.sql](real_data/co2_mauna_loa.sql) runs them on the longest direct record of CO2 in the atmosphere.
+
+**The data.** NOAA Global Monitoring Laboratory publishes the daily mean CO2 measured at Mauna Loa Observatory, Hawaii, and its own figure for how much CO2 rose in each calendar year:
+
+- [co2_daily_mlo.csv](real_data/co2_daily_mlo.csv): 16,022 daily means from 19 May 1974 to 4 November 2026, in ppm. Days without a valid measurement are missing, so a decade has 1,464 to 3,307 rows. NOAA marks the last few months as preliminary, and from December 2022 to 4 July 2023 the values come from Maunakea, 21 miles away, because the eruption of Mauna Loa cut the observatory off.
+- [co2_gr_mlo.csv](real_data/co2_gr_mlo.csv): the annual increase from 1959 to 2025.
+
+Both files are committed exactly as downloaded from [gml.noaa.gov/ccgg/trends](https://gml.noaa.gov/ccgg/trends/data.html) on 5 November 2026. [csv_to_sql.py](real_data/csv_to_sql.py) turns them into [co2_load.sql](real_data/co2_load.sql), so the data loads with plain `source` and no `LOAD DATA LOCAL INFILE` (which needs extra client and server settings). Run `python real_data/csv_to_sql.py --download` to refresh it. As NOAA asks, the data are credited to Dr. Xin Lan, NOAA/GML (gml.noaa.gov/ccgg/trends/) and Dr. Ralph Keeling, Scripps Institution of Oceanography (scrippsco2.ucsd.edu/).
+
+### One GROUP BY per decade
+
+```sql
+SELECT FLOOR(YEAR(c.day) / 10) * 10                           AS decade,
+       COUNT(*)                                               AS days,
+       capstone_agg.percentile(c.ppm, 0.5)                    AS median_ppm,
+       retail_agg.trend_slope(TO_DAYS(c.day), c.ppm) * 365.25 AS ppm_per_year,
+       (capstone_agg.geo_mean(y.ratio) - 1) * 100             AS growth_pct_per_year
+FROM co2_daily c
+LEFT JOIN yoy y USING (day)   -- each day's ppm divided by the same day a year earlier
+GROUP BY decade;
+```
+
+| decade | days | first day | last day | median ppm | rise, ppm per year | growth, % per year |
+|--------|------|-----------|----------|------------|--------------------|--------------------|
+| 1970s | 1,464 | 1974-05-19 | 1979-12-31 | 333.52 | 1.32 | 0.415 |
+| 1980s | 2,726 | 1980-01-01 | 1989-12-29 | 345.66 | 1.57 | 0.479 |
+| 1990s | 3,307 | 1990-01-03 | 1999-12-31 | 360.10 | 1.51 | 0.426 |
+| 2000s | 3,168 | 2000-01-01 | 2009-12-31 | 378.73 | 1.99 | 0.509 |
+| 2010s | 3,270 | 2010-01-01 | 2019-12-31 | 400.02 | 2.38 | 0.605 |
+| 2020s | 2,087 | 2020-01-01 | 2026-11-04 | 420.21 | 2.55 | 0.597 |
+
+- `trend_slope` fits a straight line through every measured day of the decade, so the missing days need no special handling. CO2 rose 1.57 ppm a year in the 1980s and 2.38 in the 2010s. It did not speed up every decade: the 1990s were slower than the 1980s.
+- `geo_mean` is the right average for the yearly growth factor, for the same reason as for the portfolio returns. Each day is divided by the same calendar day a year earlier, which cancels the seasonal cycle. In relative terms the 2020s grow slightly more slowly than the 2010s, even though more ppm are added each year, because the same rise is a smaller share of a higher level.
+- NOAA computes the annual increase differently, from monthly means around each new year, but the two agree. Our slope minus the average of NOAA's annual figures for the same decade is −0.037 (1980s), +0.005 (1990s), +0.020 (2000s) and −0.049 ppm a year (2010s).
+- Every column agrees with the plain-SQL version (median with `PERCENTILE_CONT`, growth with `EXP(AVG(LN(ratio)))`, slope with the exact formula below) to 1e-9. As in the benchmark, the plain version needs a derived table per statistic, because `PERCENTILE_CONT` is a window function.
+
+### The textbook slope on real data
+
+The with/without comparison shows the one-pass textbook slope `(n·Σxy − Σx·Σy) / (n·Σx² − (Σx)²)` losing precision on day numbers. The CO2 data let us check how much that matters on real values, and the answer has a MariaDB-specific twist:
+
+- **On exact types MariaDB computes it exactly.** `TO_DAYS()` returns an integer and `ppm` is `DECIMAL(6,2)`, so every product and `SUM` is evaluated as `DECIMAL` with no rounding at all. The script uses that as the exact reference.
+- **On `DOUBLE` it loses digits.** We fitted the slope inside each of the 627 months with at least 10 measured days. That slope is the seasonal cycle, from −68 to +41 ppm a year. Within one month `x` varies by about 30 days but sits near 720,000, which is exactly where the formula subtracts two huge, nearly equal sums.
+
+| Method, compared with the exact slope, worst of 627 months | Error, ppm per year |
+|---|---|
+| `trend_slope`, `x` = day number | 0.4–1.6 × 10⁻⁹ |
+| two passes with window `AVG()`, `x` = day number | 1.2 × 10⁻⁹ |
+| textbook formula on `DOUBLE`, `x` = day number | 0.9–4.1 × 10⁻⁶ |
+| `trend_slope`, `x` = NOAA's decimal year (e.g. 2015.3781) | 0.3–0.7 × 10⁻⁹ |
+| textbook formula on `DOUBLE`, `x` = NOAA's decimal year | **3.9–9.3 × 10⁻⁴** |
+
+The ranges cover the three MariaDB versions in CI and our Windows machine, because the last digits depend on the version and on the order the rows arrive in. The loss is real but harmless here: 0.0009 ppm a year is far below the 0.01 ppm the data is published to. `trend_slope` is a thousand to a million times closer. The loss grows with the square of how far `x` sits from zero compared with its spread, so it would matter for, say, Unix timestamps in seconds over a few minutes.
+
+### A MariaDB bug found on the real data
+
+The first version of the decade query failed with `ERROR 1365 (22012): Division by 0`, although no CO2 value is 0. The culprit is the `LEFT JOIN`: a day with no measurement exactly a year earlier (the whole first year, and many days after a gap) has no `yoy` row, so `y.ratio` is NULL there. [real_data/left_join_bug.sql](real_data/left_join_bug.sql) reduces it to two rows, `a(k, v) = (1, 10), (2, 20)`, joined with `LEFT JOIN a c ON c.k = b.k + 1`, so row 2 is unmatched and `c.v` is NULL:
+
+| Expression | Result |
+|------------|--------|
+| built-in `COUNT(b.v / c.v)` | 1 (right) |
+| stored aggregate `agg_count(b.v / c.v)`, unmatched row last | **ERROR 1365: Division by 0** |
+| the same, with the unmatched row first (`c.k = b.k - 1`) | 1 (right) |
+| `agg_count(IF(c.v IS NULL, NULL, b.v / c.v))` | **ERROR 1365: Division by 0** |
+| `agg_count(b.v / COALESCE(c.v, 1))` | **ERROR 1365: Division by 0** |
+| `agg_count(b.v / NULLIF(c.v, 0))` | 1 (right): the workaround |
+| `agg_count(c.v)` | 1 (right) |
+
+So the error only comes when the **last** row of the group is unmatched. It survives an `IS NULL` guard and `COALESCE`, but not `NULLIF(c.v, 0)`. Our reading: after the last row, while `FETCH GROUP NEXT ROW` finds nothing more, the server evaluates the argument once more on the unmatched row, and reads the joined column as 0 instead of NULL. The default `sql_mode` (`STRICT_TRANS_TABLES`, `ERROR_FOR_DIVISION_BY_ZERO`) turns that division into an error. Without strict mode the result is right and no warning is left behind. The same results come out on MariaDB 10.6.28, 11.4.13 and 12.3.3. The CO2 script uses the `NULLIF` workaround, and `left_join_bug.sql` runs in CI on every version, recording the outcome without failing the run, so a fix will show up in its output.
+
 ## With and without: the comparison
 
-[with_vs_without.sql](with_vs_without.sql) puts every function next to the plain SQL you would write without it, checks that both give the same answer, and times both.
+[benchmark/with_vs_without.sql](benchmark/with_vs_without.sql) puts every function next to the plain SQL you would write without it, checks that both give the same answer, and times both.
 
 ### The summary, both ways
 
@@ -179,7 +281,7 @@ Both print the same table:
 
 The textbook formula tells you gamma grew 27% a year. The only sign that something went wrong is a `Division by 0` warning that most clients never show. Worse, the same expression is an **error** as soon as the result is written to a table (`CREATE TABLE ... AS`, `INSERT ... SELECT`), because the default `sql_mode` includes `STRICT_TRANS_TABLES` and `ERROR_FOR_DIVISION_BY_ZERO`. So every plain-SQL version in the comparison wraps its `LN()` or `1 / x` in an `IF`. The custom aggregates decide once, inside the routine, what a bad value means.
 
-Similarly, the one-pass textbook slope `(n·Σxy − Σx·Σy) / (n·Σx² − (Σx)²)` loses precision when `x` is large. With 365 days numbered from 740,000 (as `TO_DAYS()` returns) and `y = 0.5x − 370000`, it returns 0.4999999993; `trend_slope` returns exactly 0.5 because it updates running means instead of summing huge squares (Welford's method).
+Similarly, the one-pass textbook slope `(n·Σxy − Σx·Σy) / (n·Σx² − (Σx)²)` loses precision when `x` is large. With 365 days numbered from 740,000 (as `TO_DAYS()` returns), stored as `DOUBLE`, and `y = 0.5x − 370000`, it returns 0.4999999993; `trend_slope` returns exactly 0.5 because it updates running means instead of summing huge squares (Welford's method). [The CO2 data](#the-textbook-slope-on-real-data) show how large the loss is on real measurements.
 
 ### Query length
 
@@ -231,7 +333,7 @@ Use one when:
 
 - the statistic needs **order or counts** within the group (median, percentiles, mode, Gini) **and** you want it next to other aggregates in one `GROUP BY`. That is where plain SQL needs a derived table and a join per statistic;
 - the plain version needs **guards that are easy to forget**, as with `geo_mean` and `compound_discount`;
-- the plain formula is **numerically fragile** and a running update fixes it (`trend_slope`);
+- the plain formula is **numerically fragile** on `DOUBLE` values and a running update fixes it (`trend_slope`);
 - you want **one tested definition** shared by many queries instead of the same expression copied around.
 
 Don't use one when:
@@ -242,31 +344,35 @@ Don't use one when:
 
 ## Data model
 
-**`portfolio_returns`** (`capstone_agg`, in [adnanaggregatefn.sql](adnanaggregatefn.sql)): one row per portfolio and year, with `PRIMARY KEY (portfolio, year)` because a portfolio has exactly one result per year. The 15 rows are small on purpose, so every edge case is visible:
+**`portfolio_returns`** (`capstone_agg`, in [core/core_aggregates.sql](core/core_aggregates.sql)): one row per portfolio and year, with `PRIMARY KEY (portfolio, year)` because a portfolio has exactly one result per year. The 15 rows are small on purpose, so every edge case is visible:
 
 - `growth` is the yearly growth factor (1.05 = +5%). It is a ratio, which is why the geometric mean is the right average. It is nullable, to model a missing year (beta 2022).
 - `capital` (money invested that year, `NOT NULL`) is the weight for `weighted_geo_mean`.
 - `risk` is text (`'low'`/`'medium'`/`'high'`), to show `mode_value` working on categories, not only numbers.
 - Gamma has a growth of 0 in 2021, so every function has to decide what that means.
 
-**`returns_data`** (in [with_vs_without.sql](with_vs_without.sql)) has the same columns plus `fee_pct`, so every query in the comparison can run against both the demo rows and the generated ones. The generated rows come from `seq_0_to_49999`, a table of MariaDB's built-in [Sequence storage engine](https://mariadb.com/docs/server/server-usage/storage-engines/sequence-storage-engine). The values are computed from the row number with modular arithmetic instead of `RAND()`, so every run sees exactly the same data: growth between 0.85 and 1.20, capital 50–1058, risk 40% low, 40% medium, 20% high.
+**`returns_data`** (in [benchmark/with_vs_without.sql](benchmark/with_vs_without.sql)) has the same columns plus `fee_pct`, so every query in the comparison can run against both the demo rows and the generated ones. The generated rows come from `seq_0_to_49999`, a table of MariaDB's built-in [Sequence storage engine](https://mariadb.com/docs/server/server-usage/storage-engines/sequence-storage-engine). The values are computed from the row number with modular arithmetic instead of `RAND()`, so every run sees exactly the same data: growth between 0.85 and 1.20, capital 50–1058, risk 40% low, 40% medium, 20% high.
+
+**`co2_daily`** (`co2_real`, from [real_data/co2_load.sql](real_data/co2_load.sql)): one row per measured day, `day DATE PRIMARY KEY`, NOAA's own `decimal_year DOUBLE` and `ppm DECIMAL(6,2)`, which holds the published two-decimal values exactly. **`noaa_annual_increase`** has one row per year: `year`, `ppm_per_year` and NOAA's `uncertainty`. The view **`yoy`** pairs each day with the same calendar day a year earlier.
 
 The **mall schemas** are described with the [retail examples](#retail-examples-india-and-germany) below.
 
 ## Method
 
 - **Machine:** Intel Core i5-13450HX, 16 GB RAM, Windows 11, MariaDB 12.3.3 with its default configuration. The query cache is off by default, so repeated runs are not served from a cache.
-- **Timing:** `run_bench()` in [with_vs_without.sql](with_vs_without.sql) prepares each query once, runs it once as a warm-up, then times `@reps` (default 5) runs with `SYSDATE(6)`. Unlike `NOW()`, `SYSDATE()` returns the time at the moment it is evaluated, so it can measure inside a procedure. Each query is wrapped in `CREATE TEMPORARY TABLE ... AS`, so both approaches materialise their result the same way and nothing is sent to the client.
+- **Timing:** `run_bench()` in [benchmark/with_vs_without.sql](benchmark/with_vs_without.sql) prepares each query once, runs it once as a warm-up, then times `@reps` (default 5) runs with `SYSDATE(6)`. Unlike `NOW()`, `SYSDATE()` returns the time at the moment it is evaluated, so it can measure inside a procedure. Each query is wrapped in `CREATE TEMPORARY TABLE ... AS`, so both approaches materialise their result the same way and nothing is sent to the client.
 - **Correctness:** the warm-up result of every query is saved in `bench_results` and compared group by group with the custom aggregate's result.
 - **Reports:** medians are computed with our own `percentile(ms, 0.5)`; min, max and standard deviation are reported next to them. All raw timings stay in the `bench_times` table for further queries.
 - **Caveats:** one machine, 5 runs each, a laptop with other programs open. The ratios are more trustworthy than the absolute milliseconds. Run the script on your machine to compare.
 
 ## Tests
 
-- [test.sql](test.sql): 28 tests for the four core functions, including NULLs, empty groups, non-positive values, overflow, ties, quotes inside values, and a check of `percentile` against the built-in `PERCENTILE_CONT` for every portfolio at five percentiles. Ends with `28 / 28 passed`.
-- [01_retail_aggregates.sql](01_retail_aggregates.sql): 19 self-checks for the retail functions, worked out by hand.
-- [02_india_mall.sql](02_india_mall.sql) (8) and [03_germany_mall.sql](03_germany_mall.sql) (10): self-checks of the findings below.
-- [with_vs_without.sql](with_vs_without.sql): every function against its plain-SQL equivalent, 0 groups differ.
+- [core/tests.sql](core/tests.sql): 28 tests for the four core functions, including NULLs, empty groups, non-positive values, overflow, ties, quotes inside values, and a check of `percentile` against the built-in `PERCENTILE_CONT` for every portfolio at five percentiles. Ends with `28 / 28 passed`.
+- [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql): 22 self-checks for the retail functions, worked out by hand, and `welford_stddev` against `STDDEV_SAMP`.
+- [retail/02_india_mall.sql](retail/02_india_mall.sql) (8) and [retail/03_germany_mall.sql](retail/03_germany_mall.sql) (10): self-checks of the findings below.
+- [real_data/co2_mauna_loa.sql](real_data/co2_mauna_loa.sql) (8): the CO2 summary against plain SQL and against NOAA's published figures, and the slope precision.
+- [real_data/left_join_bug.sql](real_data/left_join_bug.sql) (3): the parts of the repro that hold whether or not the bug is fixed.
+- [benchmark/with_vs_without.sql](benchmark/with_vs_without.sql): every function against its plain-SQL equivalent, 0 groups differ.
 
 The comparison found one bug, which is now fixed and tested: `gini_coefficient` computed `(n + 1) / n` as integer division, which MariaDB rounds to a fixed number of decimals (`div_precision_increment`). That put gini(1, 2, 3) off by 3·10⁻¹⁰, small enough to pass the old tests with their 1e-9 tolerance.
 
@@ -275,17 +381,18 @@ The comparison found one bug, which is now fixed and tested: `gini_coefficient` 
 [.github/workflows/tests.yml](.github/workflows/tests.yml) runs on every push and pull request, once each on MariaDB 10.6 (the oldest version with `JSON_TABLE`), 11.4 (long-term support) and 12.3 (the version we developed on), using the official `mariadb` Docker images. Each job:
 
 1. starts a fresh server and runs [run_all.sql](run_all.sql). Any SQL error stops the client with a non-zero exit code and fails the job;
-2. runs [with_vs_without.sql](with_vs_without.sql) with one timed run per query instead of five (the timings on a shared CI machine are not meaningful, but the correctness report is);
-3. checks both outputs with [.github/scripts/check-results.sh](.github/scripts/check-results.sh): `test.sql` must end with `N / N passed`, every self-check row must show `pass = 1`, and every with/without comparison must show 0 differing groups. A run that produced no checks at all also fails.
+2. runs [benchmark/with_vs_without.sql](benchmark/with_vs_without.sql) with one timed run per query instead of five (the timings on a shared CI machine are not meaningful, but the correctness report is);
+3. checks both outputs with [.github/scripts/check-results.sh](.github/scripts/check-results.sh): `core/tests.sql` must end with `N / N passed`, every self-check row must show `pass = 1`, and every with/without comparison must show 0 differing groups. A run that produced no checks at all also fails.
 
 Each job takes under a minute and keeps its output as a downloadable artifact.
 
 ## Limitations
 
-Both of these were checked on MariaDB 12.3.3:
+These were checked on MariaDB 12.3.3, and the `LEFT JOIN` one also on 10.6.28 and 11.4.13:
 
-- A stored aggregate can't be written out inside `HAVING` (`HAVING geo_mean(growth) > 1` fails with `Unknown column 'growth' in 'HAVING'`). Give it an alias in the `SELECT` and use the alias in `HAVING` instead (see demo query 2 in [adnanaggregatefn.sql](adnanaggregatefn.sql)).
+- A stored aggregate can't be written out inside `HAVING` (`HAVING geo_mean(growth) > 1` fails with `Unknown column 'growth' in 'HAVING'`). Give it an alias in the `SELECT` and use the alias in `HAVING` instead (see demo query 2 in [core/core_aggregates.sql](core/core_aggregates.sql)).
 - Stored aggregates can't be used as window functions: `geo_mean(growth) OVER (...)` is a syntax error.
+- An argument that divides by a column of a `LEFT JOIN`ed table fails with `Division by 0` when the last row of a group is unmatched, even behind an `IS NULL` guard. Divide by `NULLIF(column, 0)` instead (see [the bug](#a-mariadb-bug-found-on-the-real-data)).
 
 Also:
 
@@ -331,9 +438,9 @@ What 1000 invested at the start would be worth at the end (only portfolios with 
 
 ## Retail examples: India and Germany
 
-Rahmath's retail functions put the aggregates to work on two mall databases with real pricing rules. Run [01_retail_aggregates.sql](01_retail_aggregates.sql) first: it installs the functions into a `retail_agg` database, and the mall scripts call them as `retail_agg.compound_discount(...)` and so on. `run_all.sql` does this in the right order.
+Rahmath's retail functions put the aggregates to work on two mall databases with real pricing rules (the rules are real, the shops and sales are invented). [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) installs the functions into a `retail_agg` database, and the mall scripts call them as `retail_agg.compound_discount(...)` and so on. `run_all.sql` runs them in the right order.
 
-### India ([02_india_mall.sql](02_india_mall.sql), database `mall_retail`)
+### India ([retail/02_india_mall.sql](retail/02_india_mall.sql), database `mall_retail`)
 
 Schema: `categories`, `products` (MRP is NULL for loose goods), `offers`, `sales_lines`, and `line_offers` linking each bill line to any number of stacked offers. `gst_rates` keeps one row per category and **validity period** (`valid_from`, `valid_to`), so a rate change adds rows instead of rewriting history, and a sale is always taxed with the rule in force on its date. A data-quality query checks that no two rules overlap.
 
@@ -350,7 +457,7 @@ Sources and simplifications:
 - MRP must be printed on pre-packaged goods under the Legal Metrology (Packaged Commodities) Rules, 2011, and includes all taxes. Loose goods have no MRP.
 - Simplified: make-up and loose accessories use a flat 18%. Their real rate depends on the exact HSN code.
 
-### Germany ([03_germany_mall.sql](03_germany_mall.sql), database `mall_retail_de`)
+### Germany ([retail/03_germany_mall.sql](retail/03_germany_mall.sql), database `mall_retail_de`)
 
 Schema: `categories_de` (flat VAT rate, whether a unit price is required), `products_de` (UVP, net content and unit), `sales_lines_de` (price charged and the crossed-out "was" price, if any), and `price_history`, one price per product and day, because the legal reference price can only be answered from history.
 
@@ -368,44 +475,32 @@ Sources and simplifications:
 - Price reductions must be advertised against the lowest price of the previous 30 days, PAngV §11, which implements the EU Omnibus Directive (2019/2161).
 - Simplified: the sale date stands in for the date the reduction started, and stepwise reductions (§11(2)) are not modelled.
 
-### First version ([shopping_mall__aggregate_functions.sql](shopping_mall__aggregate_functions.sql), database `mall_retail_v1`)
-
-The first draft of the India example, with three discount columns instead of an offers table and only the old GST slab. It also defines `welford_stddev`, shown next to the built-in `STDDEV_SAMP`, which gives the same results. It uses its own database so it never touches the tables of `02_india_mall.sql`.
-
 ## More functions from the team
 
-### agg_sum_squares(x) ([starter_aggregate_functions.sql](starter_aggregate_functions.sql))
+### welford_stddev(x) ([retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql))
+
+- Sample standard deviation in one pass with Welford's update, NULL for fewer than 2 values
+- Gives the same results as the built-in `STDDEV_SAMP`, which the self-checks compare it with, so use the built-in. It first appeared in a draft of the India example, which was replaced by `02_india_mall.sql` and removed (it is still in the git history)
+
+### agg_sum_squares(x) ([team/sum_squares.sql](team/sum_squares.sql))
 
 - Adds up `x * x` over the group and returns a `DECIMAL(20,2)`
 - Unlike `SUM()`, it doesn't skip NULLs: one NULL in the group makes the result NULL. With no rows it returns 0 rather than NULL. The demo shows this next to `SUM(amount * amount)`, which skips the NULL
 - The file creates a small `capstone_test.sales` table (only filled when it is new or empty) and also shows built-in aggregates filtered with `HAVING` and two window functions: a running total and a rank inside each product
 
-### positive_avg(value) ([aggregate_function.sql](aggregate_function.sql))
+### positive_avg(value) ([team/positive_avg.sql](team/positive_avg.sql))
 
 - Returns the average of the positive values in the group as a `DECIMAL(10,2)`, or 0 when there are none
 - Installed into `capstone_agg`. The demo computes the average gain in the years that gained, next to the built-in one-liner
-
-## Files
-
-| File | What it is |
-|------|------------|
-| [run_all.sql](run_all.sql) | Runs everything below except the comparison, in the right order |
-| [adnanaggregatefn.sql](adnanaggregatefn.sql) | The four core aggregates, the `portfolio_returns` demo table and the demo queries |
-| [test.sql](test.sql) | The 28 tests. Run it after `adnanaggregatefn.sql` |
-| [with_vs_without.sql](with_vs_without.sql) | Every function next to its plain-SQL equivalent: correctness, length and timing |
-| [01_retail_aggregates.sql](01_retail_aggregates.sql) | `compound_discount`, `harmonic_mean`, `gini_coefficient`, `trend_slope`, with self-checks |
-| [02_india_mall.sql](02_india_mall.sql) | Indian mall: MRP, stacked offers, dated GST slabs |
-| [03_germany_mall.sql](03_germany_mall.sql) | German mall: UVP, flat VAT, unit price, 30-day reference price |
-| [shopping_mall__aggregate_functions.sql](shopping_mall__aggregate_functions.sql) | First version of the Indian mall, with `welford_stddev` |
-| [starter_aggregate_functions.sql](starter_aggregate_functions.sql) | `agg_sum_squares`, plus examples of built-in aggregates and window functions |
-| [aggregate_function.sql](aggregate_function.sql) | `positive_avg` |
-| [.github/workflows/tests.yml](.github/workflows/tests.yml) | CI: runs everything on MariaDB 10.6, 11.4 and 12.3 |
-| [.github/scripts/check-results.sh](.github/scripts/check-results.sh) | Fails CI if any test, self-check or with/without comparison failed |
 
 ## Team
 
 The Software Pioneers:
 
-- Adnan S: `geo_mean`, `weighted_geo_mean`, `percentile` and `mode_value`, the demo, the tests and the with/without comparison
+- Adnan S: `geo_mean`, `weighted_geo_mean`, `percentile` and `mode_value`, the demo, the tests, the with/without comparison and the CO2 example
 - Rahmath Shareef: `compound_discount`, `harmonic_mean`, `gini_coefficient`, `trend_slope`, `welford_stddev` and `agg_sum_squares`, the India and Germany mall examples, and the examples of built-in aggregates and window functions
 - Siddhartha Adepu: `positive_avg`
+
+## License
+
+The code and documentation are under the [MIT License](LICENSE): you may use, change and share them, as long as the copyright notice comes along. The CO2 data in `real_data/` are NOAA's, not ours. NOAA makes them freely available and asks that they be credited, as above.

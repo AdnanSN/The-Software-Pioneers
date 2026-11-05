@@ -4,7 +4,7 @@
 -- Author: Siddhartha Adepu
 --
 -- positive_avg(value): average of the positive values in the group,
--- or 0 when there are none. Run adnanaggregatefn.sql first: the
+-- or 0 when there are none. Run core/core_aggregates.sql first: the
 -- function goes into capstone_agg and the demo uses portfolio_returns.
 -- ============================================================
 

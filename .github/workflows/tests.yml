@@ -44,10 +44,10 @@ jobs:
             sh -c 'mariadb --user=root --table < run_all.sql' | tee run_all.out
           bash .github/scripts/check-results.sh run_all.out
 
-      - name: Compare with and without (with_vs_without.sql, 1 timed run)
+      - name: Compare with and without (benchmark/with_vs_without.sql, 1 timed run)
         run: |
           docker exec --workdir /repo mariadb \
-            sh -c '{ echo "SET @reps = 1;"; cat with_vs_without.sql; } | mariadb --user=root --table' | tee with_vs_without.out
+            sh -c '{ echo "SET @reps = 1;"; cat benchmark/with_vs_without.sql; } | mariadb --user=root --table' | tee with_vs_without.out
           bash .github/scripts/check-results.sh with_vs_without.out
 
       - name: Keep the output

@@ -1,3 +1,4 @@
+-- core/core_aggregates.sql
 -- Custom aggregate functions for MariaDB (stored aggregates need 10.3.3+, JSON_TABLE needs 10.6+)
 --
 --   geo_mean(x)              geometric mean

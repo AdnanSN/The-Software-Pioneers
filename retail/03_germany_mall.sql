@@ -1,4 +1,4 @@
--- 03_germany_mall.sql
+-- retail/03_germany_mall.sql
 -- German mall: UVP instead of MRP, flat 19% VAT, mandatory unit price (Grundpreis),
 -- and the 30-day reference price rule for advertised discounts.
 -- Needs 01_retail_aggregates.sql to be run first (uses retail_agg.trend_slope, harmonic_mean, gini_coefficient).

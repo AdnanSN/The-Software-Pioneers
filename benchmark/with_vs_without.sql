@@ -1,7 +1,7 @@
--- with_vs_without.sql
+-- benchmark/with_vs_without.sql
 -- Every custom aggregate next to the plain SQL you would write without it: correctness,
 -- query length and execution time compared on the same data.
--- Run adnanaggregatefn.sql and 01_retail_aggregates.sql first. Takes about three minutes,
+-- Run run_all.sql first (it installs core/ and retail/), from the repository folder. Takes about three minutes,
 -- most of it the custom-aggregate summary on 10,000-row groups; lower @reps to go faster.
 --
 --   1. The demo summary query, both ways, on portfolio_returns
@@ -13,7 +13,7 @@
 USE capstone_agg;
 
 -- Timed runs per query and data shape. Set @reps before running this file to change it;
--- CI uses 1:  { echo "SET @reps = 1;"; cat with_vs_without.sql; } | mariadb -u root -p
+-- CI uses 1:  { echo "SET @reps = 1;"; cat benchmark/with_vs_without.sql; } | mariadb -u root -p
 SET @reps = COALESCE(@reps, 5);
 
 -- ---------------------------------------------------------------------------

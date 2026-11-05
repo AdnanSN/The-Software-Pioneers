@@ -1,4 +1,4 @@
--- 01_retail_aggregates.sql
+-- retail/01_retail_aggregates.sql
 -- Retail-specific custom aggregate functions for MariaDB.
 -- Needs: MariaDB 10.6+ (stored aggregates 10.3.3+, JSON_TABLE 10.6+, window functions 10.2+).
 --
@@ -6,10 +6,11 @@
 --   harmonic_mean(x)           correct average for rates / unit prices
 --   gini_coefficient(x)        concentration of revenue (0 = equal, ->1 = one item dominates)
 --   trend_slope(x, y)          least-squares slope of y over x (e.g. price per day)
+--   welford_stddev(x)          sample standard deviation; use the built-in STDDEV_SAMP instead
 --
 -- Conventions (same as built-in AVG): NULL inputs are ignored; an empty group returns NULL.
 -- Functions live in their own database, so other files call them as retail_agg.<name>(...).
--- Run this file FIRST, then 02_india_mall.sql and 03_germany_mall.sql.
+-- Run this file FIRST, then 02_india_mall.sql and 03_germany_mall.sql (run_all.sql does).
 
 CREATE DATABASE IF NOT EXISTS retail_agg;
 USE retail_agg;
@@ -18,6 +19,7 @@ DROP FUNCTION IF EXISTS compound_discount;
 DROP FUNCTION IF EXISTS harmonic_mean;
 DROP FUNCTION IF EXISTS gini_coefficient;
 DROP FUNCTION IF EXISTS trend_slope;
+DROP FUNCTION IF EXISTS welford_stddev;
 
 DELIMITER //
 
@@ -153,6 +155,32 @@ BEGIN
   END LOOP;
 END //
 
+-- welford_stddev(x): sample standard deviation in one pass (Welford's update), NULL below 2 values.
+-- It gives the same answer as the built-in STDDEV_SAMP() (checked below), so in real code use
+-- the built-in: this one is here to show how a running-state aggregate is written.
+-- (Moved here from the first draft of the India mall example, which this repository no longer has.)
+CREATE AGGREGATE FUNCTION welford_stddev(x DOUBLE) RETURNS DOUBLE
+  DETERMINISTIC
+BEGIN
+  DECLARE n BIGINT DEFAULT 0;
+  DECLARE mean DOUBLE DEFAULT 0;
+  DECLARE m2 DOUBLE DEFAULT 0;
+  DECLARE delta DOUBLE;
+
+  DECLARE CONTINUE HANDLER FOR NOT FOUND
+    RETURN IF(n < 2, NULL, SQRT(m2 / (n - 1)));
+
+  LOOP
+    FETCH GROUP NEXT ROW;
+    IF x IS NOT NULL THEN
+      SET n = n + 1;
+      SET delta = x - mean;
+      SET mean = mean + delta / n;
+      SET m2 = m2 + delta * (x - mean);
+    END IF;
+  END LOOP;
+END //
+
 DELIMITER ;
 
 -- ---------------------------------------------------------------------------
@@ -233,4 +261,18 @@ SELECT 'slope single point -> NULL',
 UNION ALL
 SELECT 'slope all x equal -> NULL',
        trend_slope(x, y) IS NULL
-  FROM (SELECT 3 AS x, 1 AS y UNION ALL SELECT 3, 9) t;
+  FROM (SELECT 3 AS x, 1 AS y UNION ALL SELECT 3, 9) t
+UNION ALL
+SELECT 'stddev 2,4,4,4,5,5,7,9 = sqrt(32/7), same as STDDEV_SAMP',
+       ABS(welford_stddev(v) - SQRT(32e0 / 7)) < 1e-12
+       AND ABS(welford_stddev(v) - STDDEV_SAMP(v)) < 1e-12
+  FROM (SELECT 2 AS v UNION ALL SELECT 4 UNION ALL SELECT 4 UNION ALL SELECT 4
+        UNION ALL SELECT 5 UNION ALL SELECT 5 UNION ALL SELECT 7 UNION ALL SELECT 9) t
+UNION ALL
+SELECT 'stddev ignores NULL',
+       ABS(welford_stddev(v) - SQRT(2e0)) < 1e-12
+  FROM (SELECT 1 AS v UNION ALL SELECT NULL UNION ALL SELECT 3) t
+UNION ALL
+SELECT 'stddev single value -> NULL, like STDDEV_SAMP',
+       welford_stddev(v) IS NULL AND STDDEV_SAMP(v) IS NULL
+  FROM (SELECT 5 AS v) t;

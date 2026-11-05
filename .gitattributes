@@ -1,2 +1,5 @@
 # Shell scripts run on Linux in CI and must keep LF line endings, even from a Windows checkout.
 *.sh text eol=lf
+
+# Generated from the CSV files next to it by real_data/csv_to_sql.py; collapsed in GitHub diffs.
+real_data/co2_load.sql linguist-generated=true

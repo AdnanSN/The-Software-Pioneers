@@ -1,4 +1,5 @@
--- Tests for the custom aggregates. Run adnanaggregatefn.sql first.
+-- core/tests.sql
+-- Tests for the custom aggregates. Run core/core_aggregates.sql first.
 -- Prints every test, then a summary line that should read "N / N passed".
 
 USE capstone_agg;

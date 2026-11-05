@@ -1,4 +1,5 @@
--- starter_aggregate_functions.sql
+-- team/sum_squares.sql
+-- agg_sum_squares(x); SUM(x * x) does the same, so use that in real code.
 -- Tested on MariaDB 12.3.3, database: capstone_test, table: sales
 
 CREATE DATABASE IF NOT EXISTS capstone_test;

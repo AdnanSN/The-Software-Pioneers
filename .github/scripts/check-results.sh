@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # check-results.sh FILE...
 # Reads the output of `mariadb --table` and fails if any check in it failed:
-#   - test.sql's "N / M passed" summary must have N = M
+#   - core/tests.sql's "N / M passed" summary must have N = M
 #   - every row of a self-check table (columns: test, pass) must have pass = 1
-#   - every row of with_vs_without.sql's report 4b must have groups_that_differ = 0
+#   - every row of benchmark/with_vs_without.sql's report 4b must have groups_that_differ = 0
 # It also fails if a file contains no checks at all, so a script that stopped early is caught.
 set -euo pipefail
 
@@ -25,11 +25,11 @@ for file in "$@"; do
     }
     /^\| [0-9]+ \/ [0-9]+ passed +\|$/ {
       n_suite++; split($2, a, " ")
-      if (a[1] != a[3]) { failed++; print "FAILED test.sql:" $2 }
+      if (a[1] != a[3]) { failed++; print "FAILED core/tests.sql:" $2 }
     }
 
     END {
-      printf "test.sql summaries: %d, self-checks: %d, with/without comparisons: %d, failed: %d\n",
+      printf "core/tests.sql summaries: %d, self-checks: %d, with/without comparisons: %d, failed: %d\n",
              n_suite, n_pass, n_differ, failed
       if (n_suite + n_pass + n_differ == 0) { print "No checks found in the output"; exit 1 }
       exit failed > 0

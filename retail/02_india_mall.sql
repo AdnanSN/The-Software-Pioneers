@@ -1,4 +1,4 @@
--- 02_india_mall.sql
+-- retail/02_india_mall.sql
 -- Indian mall: MRP rules, stacked offers, dated GST slabs.
 -- Needs 01_retail_aggregates.sql to be run first (uses retail_agg.compound_discount and gini_coefficient).
 --
