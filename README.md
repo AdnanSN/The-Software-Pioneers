@@ -11,6 +11,7 @@ What we found:
 - **Custom aggregates win on readability.** A per-portfolio summary of five statistics is 9 lines and one `SELECT` with them, and 25 lines, five `SELECT`s and two joins without them, because the built-in `PERCENTILE_CONT` and `ROW_NUMBER` are window functions that cannot share a `GROUP BY` with the rest.
 - **They are also safer than the one-liners they replace.** The textbook geometric mean `EXP(AVG(LN(x)))` silently reports a 27% yearly gain for a portfolio that lost everything, because `LN(0)` is NULL and `AVG()` skips it.
 - **They work on real data unchanged.** Pointed at NOAA's 16,022 daily CO2 measurements from Mauna Loa, `percentile`, `trend_slope` and `geo_mean` give a per-decade summary in one `GROUP BY`. Their rise per year is within 0.05 ppm of NOAA's own published figures. The real data also turned up [a MariaDB bug](#a-mariadb-bug-found-on-the-real-data): a stored aggregate behind a `LEFT JOIN` can fail with `Division by 0` where nothing divides by zero.
+- **They carry real business rules.** Two mall databases, one in India and one in Germany, use them on pricing rules that only work with dated data: a GST rate that depends on the price per piece and changed on 22.09.2025, and a "was" price that must be the lowest of the last 30 days. They have [a page of their own](retail/README.md).
 - **They cost speed.** Every one we wrote is slower than its plain-SQL equivalent: 2 to 9 times slower when it keeps a running total, and up to about 60 times slower when it has to remember every value of the group, because that cost grows with the square of the group size.
 - **Some are the wrong tool.** Where the plain version is one short, correct line (`harmonic_mean`, `agg_sum_squares`, `positive_avg`, `welford_stddev`), the custom aggregate only adds a slower routine to maintain. We kept those as examples of how to write one, and say so.
 
@@ -54,6 +55,7 @@ core/
   core_aggregates.sql        geo_mean, weighted_geo_mean, percentile, mode_value, and the portfolio demo
   tests.sql                  the 28 tests of the four core functions
 retail/
+  README.md                  the Indian and German mall examples, on a page of their own
   01_retail_aggregates.sql   compound_discount, harmonic_mean, gini_coefficient, trend_slope,
                              welford_stddev, with self-checks
   02_india_mall.sql          Indian mall: MRP, stacked offers, dated GST slabs
@@ -355,7 +357,7 @@ Don't use one when:
 
 **`co2_daily`** (`co2_real`, from [real_data/co2_load.sql](real_data/co2_load.sql)): one row per measured day, `day DATE PRIMARY KEY`, NOAA's own `decimal_year DOUBLE` and `ppm DECIMAL(6,2)`, which holds the published two-decimal values exactly. **`noaa_annual_increase`** has one row per year: `year`, `ppm_per_year` and NOAA's `uncertainty`. The view **`yoy`** pairs each day with the same calendar day a year earlier.
 
-The **mall schemas** are described with the [retail examples](#retail-examples-india-and-germany) below.
+The **mall schemas** are described on the [retail page](retail/README.md).
 
 ## Method
 
@@ -438,42 +440,9 @@ What 1000 invested at the start would be worth at the end (only portfolios with 
 
 ## Retail examples: India and Germany
 
-Rahmath's retail functions put the aggregates to work on two mall databases with real pricing rules (the rules are real, the shops and sales are invented). [retail/01_retail_aggregates.sql](retail/01_retail_aggregates.sql) installs the functions into a `retail_agg` database, and the mall scripts call them as `retail_agg.compound_discount(...)` and so on. `run_all.sql` runs them in the right order.
+Rahmath's retail functions at work on two mall databases with real pricing rules (the rules are real, the shops and sales are invented). Both need history in the schema: in India a GST rate that depends on the price per piece and changed on 22.09.2025, so every sale is taxed with the rule in force on its date; in Germany a "was" price that must be the lowest price of the last 30 days, which only a daily price history can check. Among the findings: stacked offers that move a blazer into a lower GST slab, and a "37.5% off" dress whose true discount is 16.7%.
 
-### India ([retail/02_india_mall.sql](retail/02_india_mall.sql), database `mall_retail`)
-
-Schema: `categories`, `products` (MRP is NULL for loose goods), `offers`, `sales_lines`, and `line_offers` linking each bill line to any number of stacked offers. `gst_rates` keeps one row per category and **validity period** (`valid_from`, `valid_to`), so a rate change adds rows instead of rewriting history, and a sale is always taxed with the rule in force on its date. A data-quality query checks that no two rules overlap.
-
-Findings, each one a self-check in the script:
-
-- **Offers stack multiplicatively.** 20% + 10% + 5% is 31.6% off, not 35%; `compound_discount` computes it in one aggregate over `line_offers`. One stack (40% + 30% + 10% = 62.2%) would sell a T-shirt below cost, so the price floor applies.
-- **Discounts move items across the GST slab.** The MRP is tax-inclusive, and the slab is judged on the price actually charged per piece, before tax. A ₹3,499 blazer with two offers bills at ₹2,519.28, or ₹2,399 before tax, so it falls into the 5% slab. Deciding the slab from the MRP (18%) would overstate the tax by ₹264.33; across the two lines that cross, ₹479.56.
-- **The same shirt, two tax rates.** A ₹1,799 shirt sold on 20.09.2025 pays 12% GST (₹192.75); sold on 25.09.2025 it pays 5% (₹85.67).
-- Revenue concentration across products: `gini_coefficient` = 0.49, with the top product at 30% of revenue.
-
-Sources and simplifications:
-
-- GST on apparel: until 21.09.2025, 5% up to ₹1,000 per piece and 12% above. From 22.09.2025, 5% up to ₹2,500 and 18% above (56th GST Council; Notification 9/2025-Central Tax (Rate)), judged per piece on the value before tax.
-- MRP must be printed on pre-packaged goods under the Legal Metrology (Packaged Commodities) Rules, 2011, and includes all taxes. Loose goods have no MRP.
-- Simplified: make-up and loose accessories use a flat 18%. Their real rate depends on the exact HSN code.
-
-### Germany ([retail/03_germany_mall.sql](retail/03_germany_mall.sql), database `mall_retail_de`)
-
-Schema: `categories_de` (flat VAT rate, whether a unit price is required), `products_de` (UVP, net content and unit), `sales_lines_de` (price charged and the crossed-out "was" price, if any), and `price_history`, one price per product and day, because the legal reference price can only be answered from history.
-
-Findings:
-
-- **Inflated "was" prices.** A dress advertised "was €79.99, now €49.99" (37.5% off) had cost €59.99 for most of the 30 days before, so the true discount is 16.7%. `trend_slope` over the price history shows the price rising just before the "sale", which is how a raised-then-cut price shows up in the data. A shirt's "was €39.99" matches its 30-day low and is fine.
-- **Arithmetic vs. harmonic average unit price** for make-up sold by weight: €3,808/kg vs. €2,372/kg. The harmonic mean is what you actually pay per kg if you spend the same money on each product.
-- **Selling above the UVP is legal** (a dress at 14.3% over), unlike selling above an Indian MRP.
-- VAT is carved out of the gross price, so net + VAT = gross on every line.
-
-Sources and simplifications:
-
-- VAT 19% for clothing and cosmetics (UStG §12(1)), with no price slab.
-- Unit price (Grundpreis) per 1 kg or 1 l, PAngV §4 and §5. The per-100 g option was removed on 28.05.2022. Goods under 10 g or 10 ml are exempt (§4(3) no. 1), which is why the 3.5 g lipsticks have none.
-- Price reductions must be advertised against the lowest price of the previous 30 days, PAngV §11, which implements the EU Omnibus Directive (2019/2161).
-- Simplified: the sale date stands in for the date the reduction started, and stepwise reductions (§11(2)) are not modelled.
+**They have a page of their own: [retail/README.md](retail/README.md)**, with the schemas, the queries, the findings and the legal sources.
 
 ## More functions from the team
 
